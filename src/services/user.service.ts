@@ -1,133 +1,88 @@
-import bcrypt from 'bcryptjs';
-import type { User } from '@prisma/client';
-import prisma from '../config/database.js';
+import { Role } from '../generated/prisma/enums.js';
+import type { AuthUser } from '../lib/tokens.js';
+import { DuplicateError, type User, type UserChanges, type UserRepository } from '../repositories/user.repository.js';
 import { ApiError } from '../utils/apiError.js';
 
-const SALT_ROUNDS = 10;
+export type SafeUser = Omit<User, 'password'>;
 
-type SafeUser = Omit<User, 'password'>;
+export const toSafeUser = (user: User): SafeUser => {
+  const { password: _password, ...safe } = user;
+  return safe;
+};
 
-interface CreateUserData {
-  email: string;
-  username: string;
-  password: string;
-  fullName?: string;
-}
-
-interface UpdateUserData {
+export interface UpdateUserInput {
   email?: string;
   username?: string;
-  fullName?: string;
-  role?: 'ADMIN' | 'USER';
+  fullName?: string | null;
+  role?: Role;
   isActive?: boolean;
 }
 
-interface PaginatedResult {
-  data: SafeUser[];
-  total: number;
+export interface UserService {
+  getById(actor: AuthUser, id: number): Promise<SafeUser>;
+  list(actor: AuthUser, page: number, limit: number): Promise<{ users: SafeUser[]; total: number }>;
+  update(actor: AuthUser, id: number, input: UpdateUserInput): Promise<SafeUser>;
+  remove(actor: AuthUser, id: number): Promise<void>;
 }
 
-const sanitizeUser = (user: User): SafeUser => {
-  const { password: _, ...sanitized } = user;
-  return sanitized;
+const isAdmin = (actor: AuthUser): boolean => actor.role === Role.ADMIN;
+
+/** Users may act on their own account; admins on any account. */
+const ensureAccess = (actor: AuthUser, id: number): void => {
+  if (!isAdmin(actor) && actor.id !== id) throw ApiError.forbidden('Insufficient permissions');
 };
 
-const userSelect = {
-  id: true,
-  email: true,
-  username: true,
-  fullName: true,
-  role: true,
-  isActive: true,
-  createdAt: true,
-  updatedAt: true,
-} as const;
+export const createUserService = ({ users }: { users: UserRepository }): UserService => {
+  const find = async (id: number): Promise<User> => {
+    const user = await users.findById(id);
+    if (!user) throw ApiError.notFound('User not found');
+    return user;
+  };
 
-export const create = async (data: CreateUserData): Promise<SafeUser> => {
-  const existingEmail = await prisma.user.findUnique({ where: { email: data.email } });
-  if (existingEmail) {
-    throw new ApiError(409, 'Email already exists');
-  }
-
-  const existingUsername = await prisma.user.findUnique({ where: { username: data.username } });
-  if (existingUsername) {
-    throw new ApiError(409, 'Username already exists');
-  }
-
-  const hashedPassword = await bcrypt.hash(data.password, SALT_ROUNDS);
-
-  const user = await prisma.user.create({
-    data: {
-      ...data,
-      password: hashedPassword,
+  return {
+    async getById(actor, id) {
+      ensureAccess(actor, id);
+      return toSafeUser(await find(id));
     },
-  });
 
-  return sanitizeUser(user);
-};
+    async list(actor, page, limit) {
+      if (!isAdmin(actor)) throw ApiError.forbidden('Insufficient permissions');
+      const { users: rows, total } = await users.list((page - 1) * limit, limit);
+      return { users: rows.map(toSafeUser), total };
+    },
 
-export const getAll = async (page = 1, limit = 10): Promise<PaginatedResult> => {
-  const skip = (page - 1) * limit;
+    async update(actor, id, input) {
+      ensureAccess(actor, id);
+      if ((input.role !== undefined || input.isActive !== undefined) && !isAdmin(actor)) {
+        throw ApiError.forbidden('Only admins can change role or isActive');
+      }
 
-  const [data, total] = await Promise.all([
-    prisma.user.findMany({
-      skip,
-      take: limit,
-      orderBy: { createdAt: 'desc' },
-      select: userSelect,
-    }),
-    prisma.user.count(),
-  ]);
+      const current = await find(id);
+      const changes: UserChanges = { ...input };
 
-  return { data, total };
-};
+      if (input.email !== undefined) {
+        changes.email = input.email.trim().toLowerCase();
+        if (changes.email !== current.email && (await users.findByEmail(changes.email))) {
+          throw ApiError.conflict('Email already exists');
+        }
+      }
+      if (input.username !== undefined && input.username !== current.username) {
+        if (await users.findByUsername(input.username)) throw ApiError.conflict('Username already exists');
+      }
 
-export const getById = async (id: number): Promise<SafeUser> => {
-  const user = await prisma.user.findUnique({
-    where: { id },
-    select: userSelect,
-  });
+      try {
+        const updated = await users.update(id, changes);
+        if (!updated) throw ApiError.notFound('User not found');
+        return toSafeUser(updated);
+      } catch (err) {
+        if (err instanceof DuplicateError) throw ApiError.conflict('User already exists');
+        throw err;
+      }
+    },
 
-  if (!user) {
-    throw new ApiError(404, 'User not found');
-  }
-
-  return user;
-};
-
-export const update = async (id: number, data: UpdateUserData): Promise<SafeUser> => {
-  const user = await prisma.user.findUnique({ where: { id } });
-  if (!user) {
-    throw new ApiError(404, 'User not found');
-  }
-
-  if (data.email && data.email !== user.email) {
-    const existing = await prisma.user.findUnique({ where: { email: data.email } });
-    if (existing) {
-      throw new ApiError(409, 'Email already exists');
-    }
-  }
-
-  if (data.username && data.username !== user.username) {
-    const existing = await prisma.user.findUnique({ where: { username: data.username } });
-    if (existing) {
-      throw new ApiError(409, 'Username already exists');
-    }
-  }
-
-  const updatedUser = await prisma.user.update({
-    where: { id },
-    data,
-  });
-
-  return sanitizeUser(updatedUser);
-};
-
-export const remove = async (id: number): Promise<void> => {
-  const user = await prisma.user.findUnique({ where: { id } });
-  if (!user) {
-    throw new ApiError(404, 'User not found');
-  }
-
-  await prisma.user.delete({ where: { id } });
+    async remove(actor, id) {
+      ensureAccess(actor, id);
+      if (!(await users.delete(id))) throw ApiError.notFound('User not found');
+    },
+  };
 };

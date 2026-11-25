@@ -1,73 +1,35 @@
 import 'dotenv/config';
-import express from 'express';
-import cors from 'cors';
-import helmet from 'helmet';
-import morgan from 'morgan';
-import rateLimit from 'express-rate-limit';
-
-import config from './config/index.js';
-import routes from './routes/index.js';
-import { errorHandler, notFoundHandler } from './middlewares/errorHandler.js';
+import { createApp } from './app.js';
+import { loadConfig } from './config/index.js';
 import logger from './config/logger.js';
+import { createPrismaClient } from './lib/prisma.js';
+import { createPrismaUserRepository } from './repositories/prisma-user.repository.js';
 
-const app = express();
+const config = loadConfig();
+const prisma = createPrismaClient(config.databaseUrl);
+const app = createApp({ config, users: createPrismaUserRepository(prisma) });
 
-// Security middleware
-app.use(helmet());
-app.use(cors());
-
-// Rate limiting
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 100,
-  message: { success: false, message: 'Too many requests, please try again later.' },
-});
-app.use('/api', limiter);
-
-// Body parsing
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
-
-// HTTP request logging
-app.use(morgan('combined', { stream: { write: (msg: string) => logger.info(msg.trim()) } }));
-
-// API routes
-app.use('/api/v1', routes);
-
-// Health check
-app.get('/health', (_req, res) => {
-  res.json({
-    success: true,
-    message: 'Server is running',
-    version: config.app.version,
-    environment: config.app.env,
-  });
+const server = app.listen(config.port, () => {
+  logger.info(`Server listening on port ${config.port} (${config.env})`);
 });
 
-// Error handling
-app.use(notFoundHandler);
-app.use(errorHandler);
+let shuttingDown = false;
+const shutdown = (signal: string): void => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info(`${signal} received, shutting down`);
 
-// Start server
-const server = app.listen(config.app.port, () => {
-  logger.info(`🚀 Server is running on port ${config.app.port} (${config.app.env})`);
-});
-
-// Graceful shutdown
-const gracefulShutdown = (signal: string): void => {
-  logger.info(`${signal} received. Shutting down gracefully...`);
-  server.close(() => {
-    logger.info('Server closed');
-    process.exit(0);
-  });
-
-  setTimeout(() => {
-    logger.error('Could not close connections in time, forcefully shutting down');
+  const timer = setTimeout(() => {
+    logger.error('Could not close connections in time, forcing exit');
     process.exit(1);
-  }, 10000);
+  }, 10_000);
+  timer.unref();
+
+  server.close((err) => {
+    if (err) logger.error('Error while closing the server', err);
+    void prisma.$disconnect().finally(() => process.exit(err ? 1 : 0));
+  });
 };
 
-process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-process.on('SIGINT', () => gracefulShutdown('SIGINT'));
-
-export default app;
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

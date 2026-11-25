@@ -1,51 +1,40 @@
-import type { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
-import config from '../config/index.js';
+import type { Request, RequestHandler } from 'express';
+import type { Role } from '../generated/prisma/enums.js';
+import type { AuthUser, TokenService } from '../lib/tokens.js';
 import { ApiError } from '../utils/apiError.js';
 
-export interface JwtPayload {
-  id: number;
-  email: string;
-  role: string;
+declare module 'express-serve-static-core' {
+  interface Request {
+    user?: AuthUser;
+  }
 }
 
-declare global {
-  namespace Express {
-    interface Request {
-      user?: JwtPayload;
+/** Requires a valid "Authorization: Bearer <token>" header; sets req.user. */
+export const authenticate =
+  (tokens: TokenService): RequestHandler =>
+  (req, _res, next) => {
+    const [scheme, token] = (req.headers.authorization ?? '').split(' ');
+    if (scheme?.toLowerCase() !== 'bearer' || !token) {
+      throw ApiError.unauthorized('Access token is required');
     }
-  }
-}
-
-/**
- * Authentication middleware - verifies JWT token
- */
-export const authenticate = (req: Request, _res: Response, next: NextFunction): void => {
-  const authHeader = req.headers.authorization;
-
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    throw new ApiError(401, 'Access token is required');
-  }
-
-  const token = authHeader.split(' ')[1];
-
-  try {
-    const decoded = jwt.verify(token, config.jwt.secret) as JwtPayload;
-    req.user = decoded;
+    const user = tokens.verify(token);
+    if (!user) throw ApiError.unauthorized('Invalid or expired token');
+    req.user = user;
     next();
-  } catch {
-    throw new ApiError(401, 'Invalid or expired token');
-  }
-};
+  };
 
-/**
- * Authorization middleware - checks user role
- */
-export const authorize = (...roles: string[]) => {
-  return (req: Request, _res: Response, next: NextFunction): void => {
+/** Allows the request only for the given roles. Use after authenticate. */
+export const authorize =
+  (...roles: Role[]): RequestHandler =>
+  (req, _res, next) => {
     if (!req.user || !roles.includes(req.user.role)) {
-      throw new ApiError(403, 'Insufficient permissions');
+      throw ApiError.forbidden('Insufficient permissions');
     }
     next();
   };
+
+/** The authenticated user. Only call behind authenticate. */
+export const currentUser = (req: Request): AuthUser => {
+  if (!req.user) throw ApiError.unauthorized();
+  return req.user;
 };

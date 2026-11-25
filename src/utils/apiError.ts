@@ -1,31 +1,25 @@
-interface ValidationError {
+export interface FieldError {
   field: string;
   message: string;
 }
 
 /**
- * Custom API Error class for consistent error handling
+ * An error with an HTTP status. Its message is shown to the client, so it must
+ * never carry internal details; anything that is not an ApiError becomes a
+ * generic 500.
  */
 export class ApiError extends Error {
   public readonly statusCode: number;
-  public readonly errors: ValidationError[];
-  public readonly isOperational: boolean;
+  public readonly errors: FieldError[];
 
-  constructor(
-    statusCode: number,
-    message: string,
-    errors: ValidationError[] = [],
-    isOperational = true,
-  ) {
+  constructor(statusCode: number, message: string, errors: FieldError[] = []) {
     super(message);
     this.statusCode = statusCode;
     this.errors = errors;
-    this.isOperational = isOperational;
     this.name = 'ApiError';
-    Error.captureStackTrace(this, this.constructor);
   }
 
-  static badRequest(message: string, errors: ValidationError[] = []): ApiError {
+  static badRequest(message: string, errors: FieldError[] = []): ApiError {
     return new ApiError(400, message, errors);
   }
 
@@ -45,7 +39,7 @@ export class ApiError extends Error {
     return new ApiError(409, message);
   }
 
-  static internal(message = 'Internal server error'): ApiError {
-    return new ApiError(500, message, [], false);
+  static validation(errors: FieldError[]): ApiError {
+    return new ApiError(422, 'Validation failed', errors);
   }
 }
