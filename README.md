@@ -187,6 +187,19 @@ in the compose stack). Commit the new folder under `prisma/migrations`.
   effect when the user's current token expires (`JWT_EXPIRES_IN`). Add refresh
   tokens or a deny-list if you need instant revocation.
 
+## Upgrading from the old version
+
+The November 2026 refresh (3.0.0) changes the API. In short:
+
+- `PUT /api/v1/users/:id` is now `PATCH`.
+- Every `/users` route needs sign-in (`Authorization: Bearer <token>`);
+  `GET /users` is admin only.
+- `POST /users` is replaced by `POST /auth/register` + `POST /auth/login`.
+- `CORS_ORIGIN` became `CORS_ORIGINS` (default: no cross-origin access), and an
+  existing database needs its first migration marked as applied.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list.
+
 ## History
 
 Started in November 2019 (the first commits are on the `master` branch). The
