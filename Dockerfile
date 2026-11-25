@@ -1,31 +1,27 @@
-FROM node:18-alpine AS builder
+# syntax=docker/dockerfile:1
 
+# ---- build: install everything, generate the Prisma client, compile ----
+# Also used by the compose "migrate" service (it has the Prisma CLI).
+FROM node:26-alpine AS build
 WORKDIR /app
 
-# Copy package files first for caching
-COPY package*.json ./
-COPY tsconfig.json ./
+COPY package.json package-lock.json prisma.config.ts ./
+COPY prisma ./prisma
 RUN npm ci
 
-# Copy prisma schema and generate
-COPY prisma ./prisma/
-RUN npx prisma generate
-
-# Copy source code and build
-COPY src ./src/
+COPY tsconfig.json tsconfig.build.json ./
+COPY src ./src
 RUN npm run build
 
-# Production stage
-FROM node:18-alpine
-
+# ---- runtime: production dependencies and compiled code only ----
+FROM node:26-alpine AS runtime
+ENV NODE_ENV=production
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm ci --only=production
-COPY --from=builder /app/dist ./dist/
-COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma/
-COPY prisma ./prisma/
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+COPY --from=build /app/dist ./dist
 
+USER node
 EXPOSE 3000
-
 CMD ["node", "dist/index.js"]

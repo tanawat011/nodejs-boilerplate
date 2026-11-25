@@ -1,43 +1,59 @@
-version: "3.8"
+# Local development stack: MySQL, a one-off migration job, and the API.
+#   docker compose up --build
+# The API listens on http://localhost:3000. MySQL is published on
+# 127.0.0.1:13306 (not 3306, so it never collides with a local server).
+# Every value here is a development default: never reuse them in production.
+
+x-database-url: &database-url mysql://app:app-password@mysql:3306/nodejs_boilerplate?allowPublicKeyRetrieval=true
 
 services:
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    ports:
-      - "3000:3000"
-    depends_on:
-      mysql:
-        condition: service_healthy
-    environment:
-      - PORT=3000
-      - NODE_ENV=development
-      - DATABASE_URL=mysql://root:password@mysql:3306/nodejs_boilerplate
-      - JWT_SECRET=your-secret-key-change-in-production
-    networks:
-      - app-network
-
   mysql:
-    image: mysql:8.0
-    ports:
-      - "3306:3306"
+    image: mysql:8.4
     environment:
-      - MYSQL_ROOT_PASSWORD=password
-      - MYSQL_DATABASE=nodejs_boilerplate
+      MYSQL_ROOT_PASSWORD: root-password
+      MYSQL_DATABASE: nodejs_boilerplate
+      MYSQL_USER: app
+      MYSQL_PASSWORD: app-password
+    ports:
+      - "127.0.0.1:${MYSQL_HOST_PORT:-13306}:3306"
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-      interval: 5s
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 3s
       timeout: 5s
-      retries: 5
-    networks:
-      - app-network
+      retries: 30
+
+  # Applies prisma/migrations, then exits. The API starts only after it succeeds.
+  migrate:
+    build:
+      context: .
+      target: build
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  api:
+    build: .
+    ports:
+      - "${APP_HOST_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: *database-url
+      JWT_SECRET: ${JWT_SECRET:-dev-only-insecure-jwt-secret-do-not-use-in-production}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
 
 volumes:
   mysql_data:
-
-networks:
-  app-network:
-    driver: bridge
